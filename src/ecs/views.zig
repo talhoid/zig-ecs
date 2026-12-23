@@ -82,7 +82,7 @@ pub fn MultiView(Registry: type, comptime includes: anytype, comptime excludes: 
         order: [includes.len]std.math.IntFittingRange(0, includes.len) = order: {
             var order: [includes.len]std.math.IntFittingRange(0, includes.len) = undefined;
             for (0..includes.len) |index| {
-                order[index] = index;
+                order[index] = @intCast(index);
             }
             break :order order;
         },
@@ -180,7 +180,7 @@ pub fn MultiView(Registry: type, comptime includes: anytype, comptime excludes: 
             self.order = order: {
                 var order: [includes.len]std.math.IntFittingRange(0, includes.len) = undefined;
                 for (0..includes.len) |index| {
-                    order[index] = index;
+                    order[index] = @intCast(index);
                 }
                 break :order order;
             };
