@@ -79,8 +79,8 @@ pub fn MultiView(Registry: type, comptime includes: anytype, comptime excludes: 
         comptime n_excludes: usize = excludes.len,
 
         registry: *Registry,
-        order: [includes.len]u8 = order: {
-            var order: [includes.len]u8 = undefined;
+        order: [includes.len]std.math.IntFittingRange(0, includes.len) = order: {
+            var order: [includes.len]std.math.IntFittingRange(0, includes.len) = undefined;
             for (0..includes.len) |index| {
                 order[index] = index;
             }
@@ -177,7 +177,7 @@ pub fn MultiView(Registry: type, comptime includes: anytype, comptime excludes: 
                 }
             };
 
-            utils.sortSub(usize, u8, lengths[0..], self.order[0..], sortUsizeAscending.call);
+            utils.sortSub(usize, std.math.IntFittingRange(0, includes.len), lengths[0..], self.order[0..], sortUsizeAscending.call);
         }
 
         pub fn entityIterator(self: *Self) Iterator {
