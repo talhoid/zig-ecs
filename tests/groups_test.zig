@@ -1,6 +1,6 @@
 const std = @import("std");
 const ecs = @import("ecs");
-const Registry = @import("ecs").Registry;
+const MyRegistry = @import("ecs").Registry(.{ Velocity, Position, Empty, Sprite, Transform, Renderable, Rotation });
 const BasicGroup = @import("ecs").BasicGroup;
 const OwningGroup = @import("ecs").OwningGroup;
 
@@ -22,7 +22,7 @@ fn printStore(store: anytype, name: []const u8) void {
 }
 
 test "sort BasicGroup by Entity" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     var group = reg.group(.{}, .{ Sprite, Renderable }, .{});
@@ -35,7 +35,7 @@ test "sort BasicGroup by Entity" {
     }
 
     const SortContext = struct {
-        group: BasicGroup,
+        group: @TypeOf(group),
 
         fn sort(this: *@This(), a: ecs.Entity, b: ecs.Entity) bool {
             const real_a = this.group.getConst(Sprite, a);
@@ -56,7 +56,7 @@ test "sort BasicGroup by Entity" {
 }
 
 test "sort BasicGroup by Component" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     var group = reg.group(.{}, .{ Sprite, Renderable }, .{});
@@ -84,7 +84,7 @@ test "sort BasicGroup by Component" {
 }
 
 test "sort OwningGroup by Entity" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     var group = reg.group(.{ Sprite, Renderable }, .{}, .{});
@@ -97,7 +97,7 @@ test "sort OwningGroup by Entity" {
     }
 
     const SortContext = struct {
-        group: OwningGroup,
+        group: @TypeOf(group),
 
         fn sort(this: @This(), a: ecs.Entity, b: ecs.Entity) bool {
             const sprite_a = this.group.getConst(Sprite, a);
@@ -117,7 +117,7 @@ test "sort OwningGroup by Entity" {
 }
 
 test "sort OwningGroup by Component" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     var group = reg.group(.{ Sprite, Renderable }, .{}, .{});
@@ -145,7 +145,7 @@ test "sort OwningGroup by Component" {
 }
 
 test "sort OwningGroup by Component ensure unsorted non-matches" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     var group = reg.group(.{ Sprite, Renderable }, .{}, .{});
@@ -187,7 +187,7 @@ test "sort OwningGroup by Component ensure unsorted non-matches" {
 }
 
 test "nested OwningGroups add/remove components" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     var group1 = reg.group(.{Sprite}, .{Renderable}, .{});
@@ -214,7 +214,7 @@ test "nested OwningGroups add/remove components" {
 }
 
 test "nested OwningGroups entity order" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     var group1 = reg.group(.{Sprite}, .{Renderable}, .{});

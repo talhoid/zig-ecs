@@ -1,53 +1,56 @@
 const std = @import("std");
-const Registry = @import("registry.zig").Registry;
 const Entity = @import("registry.zig").Entity;
 
-pub const Actor = struct {
-    registry: *Registry,
-    entity: Entity = undefined,
+pub fn Actor(Registry: type) type {
+    return struct {
+        registry: *Registry,
+        entity: Entity = undefined,
 
-    pub fn init(registry: *Registry) Actor {
-        var reg = registry;
-        return .{
-            .registry = registry,
-            .entity = reg.create(),
-        };
-    }
+        pub fn init(registry: *Registry) @This() {
+            var reg = registry;
+            return .{
+                .registry = registry,
+                .entity = reg.create(),
+            };
+        }
 
-    pub fn deinit(self: *Actor) void {
-        self.registry.destroy(self.entity);
-    }
+        pub fn deinit(self: *@This()) void {
+            self.registry.destroy(self.entity);
+        }
 
-    pub fn add(self: *Actor, value: anytype) void {
-        self.registry.add(self.entity, value);
-    }
+        pub fn add(self: *@This(), value: anytype) void {
+            self.registry.add(self.entity, value);
+        }
 
-    pub fn addTyped(self: *Actor, comptime T: type, value: T) void {
-        self.registry.addTyped(T, self.entity, value);
-    }
+        pub fn addTyped(self: *@This(), comptime T: type, value: T) void {
+            self.registry.addTyped(T, self.entity, value);
+        }
 
-    pub fn remove(self: *Actor, comptime T: type) void {
-        self.registry.remove(T, self.entity);
-    }
+        pub fn remove(self: *@This(), comptime T: type) void {
+            self.registry.remove(T, self.entity);
+        }
 
-    pub fn has(self: *Actor, comptime T: type) bool {
-        return self.registry.has(T, self.entity);
-    }
+        pub fn has(self: *@This(), comptime T: type) bool {
+            return self.registry.has(T, self.entity);
+        }
 
-    pub fn get(self: *Actor, comptime T: type) *T {
-        return self.registry.get(T, self.entity);
-    }
+        pub fn get(self: *@This(), comptime T: type) *T {
+            return self.registry.get(T, self.entity);
+        }
 
-    pub fn tryGet(self: *Actor, comptime T: type) ?*T {
-        return self.registry.tryGet(T, self.entity);
-    }
-};
+        pub fn tryGet(self: *@This(), comptime T: type) ?*T {
+            return self.registry.tryGet(T, self.entity);
+        }
+    };
+}
+
+const MyRegistry = @import("registry.zig").Registry(.{ f32, u64 });
 
 test "actor" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
-    var actor = Actor.init(&reg);
+    var actor = Actor(MyRegistry).init(&reg);
     defer actor.deinit();
 
     std.debug.assert(!actor.has(f32));
@@ -68,10 +71,10 @@ test "actor structs" {
     const Velocity = struct { x: f32, y: f32 };
     const Position = struct { x: f32 = 0, y: f32 = 0 };
 
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.extend(.{ Velocity, Position }).init(std.testing.allocator);
     defer reg.deinit();
 
-    var actor = Actor.init(&reg);
+    var actor = Actor(MyRegistry.extend(.{ Velocity, Position })).init(&reg);
     defer actor.deinit();
 
     actor.add(Velocity{ .x = 5, .y = 10 });

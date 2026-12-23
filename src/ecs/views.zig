@@ -1,21 +1,21 @@
 const std = @import("std");
 const utils = @import("utils.zig");
 
-const Registry = @import("registry.zig").Registry;
 const Storage = @import("registry.zig").Storage;
 const Entity = @import("registry.zig").Entity;
+const SparseSet = @import("sparse_set.zig").SparseSet;
 const ReverseSliceIterator = @import("utils.zig").ReverseSliceIterator;
 
 /// single item view. Iterating raw() directly is the fastest way to get at the data. An iterator is also available to iterate
 /// either the Entities or the Components. If T is sorted note that raw() will be in the reverse order so it should be looped
 /// backwards. The iterators will return data in the sorted order though.
-pub fn BasicView(comptime T: type) type {
+pub fn BasicView(Registry: type, comptime T: type) type {
     return struct {
         const Self = @This();
 
-        storage: *Storage(T),
+        storage: *Storage(Registry, T),
 
-        pub fn init(storage: *Storage(T)) Self {
+        pub fn init(storage: *Storage(Registry, T)) Self {
             return Self{
                 .storage = storage,
             };
@@ -64,95 +64,77 @@ fn fieldDefault(comptime T: type, comptime name: []const u8) @FieldType(T, name)
     return attrs.defaultValue(@FieldType(T, name)).?;
 }
 
-pub fn MultiView(comptime _includes: anytype, comptime _excludes: anytype) type {
+pub fn MultiView(Registry: type, comptime includes: anytype, comptime excludes: anytype) type {
     @setEvalBranchQuota(1_000_000);
-    if (std.mem.indexOfAny(type, &_includes, &_excludes) != null) {
+    if (std.mem.indexOfAny(type, &includes, &excludes) != null) {
         @compileError("Included and excluded types must not overlap");
     }
-    const include_type_ids = include_type_ids: {
-        var ids: [_includes.len]u32 = undefined;
-        for (_includes, 0..) |t, i| {
-            ids[i] = utils.typeId(t);
-        }
-        break :include_type_ids ids;
-    };
-    const exclude_type_ids = exclude_type_ids: {
-        var ids: [_excludes.len]u32 = undefined;
-        for (_excludes, 0..) |t, i| {
-            ids[i] = utils.typeId(t);
-        }
-        break :exclude_type_ids ids;
-    };
     return struct {
         const Self = @This();
 
-        comptime n_includes: usize = _includes.len,
-        comptime n_excludes: usize = _excludes.len,
-        comptime includes: @TypeOf(_includes) = _includes,
-        comptime excludes: @TypeOf(_excludes) = _excludes,
+        comptime includes: @TypeOf(includes) = includes,
+        comptime excludes: @TypeOf(excludes) = excludes,
+
+        comptime n_includes: usize = includes.len,
+        comptime n_excludes: usize = excludes.len,
 
         registry: *Registry,
-        order: [_includes.len]u32 = include_type_ids,
+        order: [includes.len]u8 = order: {
+            var order: [includes.len]u8 = undefined;
+            for (0..includes.len) |index| {
+                order[index] = index;
+            }
+            break :order order;
+        },
+        included_sets: [includes.len]*SparseSet(Entity),
+        excluded_sets: [excludes.len]*SparseSet(Entity),
 
         pub const Iterator = struct {
             view: *Self,
-            internal_it: ReverseSliceIterator(Entity),
+            iterator: utils.ReverseSliceIterator(Entity),
 
             pub fn init(view: *Self) Iterator {
-                const ptr = view.registry.components.get(view.order[0]).?;
-                const storage: *Storage(u1) = @ptrCast(@alignCast(ptr));
-                const internal_it = storage.set.reverseIterator();
-                return .{ .view = view, .internal_it = internal_it };
+                const iterator = view.included_sets[view.order[0]].reverseIterator();
+                return .{ .view = view, .iterator = iterator };
             }
 
-            pub fn next(it: *Iterator) ?Entity {
-                while (it.internal_it.next()) |entity| blk: {
-                    // entity must be in all other Storages
-                    for (it.view.order) |tid| {
-                        const ptr = it.view.registry.components.get(tid).?;
-                        const storage: *Storage(u1) = @ptrCast(@alignCast(ptr));
-                        if (!storage.contains(entity)) {
-                            break :blk;
-                        }
-                    }
-
-                    // entity must not be in all other excluded Storages
-                    inline for (exclude_type_ids) |tid| {
-                        const ptr = it.view.registry.components.get(tid).?;
-                        const storage: *Storage(u1) = @ptrCast(@alignCast(ptr));
-                        if (storage.contains(entity)) {
-                            break :blk;
-                        }
-                    }
-
+            pub fn next(self: *Iterator) ?Entity {
+                while (self.iterator.next()) |entity| block: {
+                    if (!self.view.contains(entity)) break :block;
                     return entity;
                 }
                 return null;
             }
 
             // Reset the iterator to the initial index
-            pub fn reset(it: *Iterator) void {
+            pub fn reset(self: *Iterator) void {
                 // Assign new iterator instance in case entities have been
                 // removed or added.
-                it.internal_it = it.getInternalIteratorInstance();
+                self.iterator = self.getInternalIteratorInstance();
             }
 
-            fn getInternalIteratorInstance(it: *Iterator) ReverseSliceIterator(Entity) {
-                const ptr = it.view.registry.components.get(it.view.order[0]).?;
-                const storage: *Storage(u1) = @ptrCast(@alignCast(ptr));
-                return storage.set.reverseIterator();
+            fn getInternalIteratorInstance(self: *Iterator) utils.ReverseSliceIterator(Entity) {
+                return self.view.included_sets[self.view.order[0]].reverseIterator();
             }
         };
 
         pub fn init(registry: *Registry) Self {
-            inline for (_includes) |include_type| {
-                _ = registry.assure(include_type);
-            }
-            inline for (_excludes) |exclude_type| {
-                _ = registry.assure(exclude_type);
-            }
             return Self{
                 .registry = registry,
+                .included_sets = included: {
+                    var included: [includes.len]*SparseSet(Entity) = undefined;
+                    inline for (includes, 0..) |include_type, index| {
+                        included[index] = registry.assure(include_type).set;
+                    }
+                    break :included included;
+                },
+                .excluded_sets = excluded: {
+                    var excluded: [excludes.len]*SparseSet(Entity) = undefined;
+                    inline for (excludes, 0..) |exclude_type, index| {
+                        excluded[index] = registry.assure(exclude_type).set;
+                    }
+                    break :excluded excluded;
+                },
             };
         }
 
@@ -166,19 +148,16 @@ pub fn MultiView(comptime _includes: anytype, comptime _excludes: anytype) type 
 
         pub fn contains(self: *Self, entity: Entity) bool {
             // entity must be in all other Storages
-            inline for (include_type_ids) |tid| {
-                const ptr = self.registry.components.get(tid).?;
-                const storage: *Storage(u1) = @ptrCast(@alignCast(ptr));
-                if (!storage.contains(entity)) {
+            inline for (self.included_sets) |set| {
+                if (!set.contains(entity)) {
                     return false;
                 }
             }
 
             // entity must not be in all other excluded Storages
-            inline for (exclude_type_ids) |tid| {
-                const ptr = self.registry.components.get(tid).?;
-                const storage: *Storage(u1) = @ptrCast(@alignCast(ptr));
-                if (storage.contains(entity)) {
+
+            inline for (self.excluded_sets) |set| {
+                if (set.contains(entity)) {
                     return false;
                 }
             }
@@ -187,20 +166,18 @@ pub fn MultiView(comptime _includes: anytype, comptime _excludes: anytype) type 
 
         fn sort(self: *Self) void {
             // get our component counts in an array so we can sort the type_ids based on how many entities are in each
-            var sub_items: [_includes.len]usize = undefined;
-            for (include_type_ids, 0..) |tid, i| {
-                const ptr = self.registry.components.get(tid).?;
-                const storage: *Storage(u1) = @ptrCast(@alignCast(ptr));
-                sub_items[i] = storage.len();
+            var lengths: [includes.len]usize = undefined;
+            for (self.included_sets, &lengths) |set, *length| {
+                length.* = set.len();
             }
 
-            const asc_usize = struct {
-                fn sort(_: void, a: usize, b: usize) bool {
+            const sortUsizeAscending = struct {
+                fn call(_: void, a: usize, b: usize) bool {
                     return a < b;
                 }
             };
 
-            utils.sortSub(usize, u32, sub_items[0..], self.order[0..], asc_usize.sort);
+            utils.sortSub(usize, u8, lengths[0..], self.order[0..], sortUsizeAscending.call);
         }
 
         pub fn entityIterator(self: *Self) Iterator {
@@ -236,8 +213,8 @@ pub fn MultiView(comptime _includes: anytype, comptime _excludes: anytype) type 
             const diff_includes: [diff_n_includes]type = fieldDefault(Diff, "includes");
             const diff_excludes: [diff_n_excludes]type = fieldDefault(Diff, "excludes");
 
-            const self_includes: [_includes.len]type = fieldDefault(Self, "includes");
-            const self_excludes: [_excludes.len]type = fieldDefault(Self, "excludes");
+            const self_includes: [includes.len]type = fieldDefault(Self, "includes");
+            const self_excludes: [excludes.len]type = fieldDefault(Self, "excludes");
 
             if (std.mem.indexOfAny(type, &self_includes, &diff_includes) != null) {
                 @compileError(std.fmt.comptimePrint("Overlap between current include types {any} and new include types {any} detected!", .{ self_includes, diff_includes }));
@@ -260,36 +237,40 @@ pub fn MultiView(comptime _includes: anytype, comptime _excludes: anytype) type 
             const n_copied_self_excludes = copyFiltered(&new_excludes, &self_excludes, &diff_includes);
             std.mem.copyForwards(type, new_excludes[n_copied_self_excludes..], &diff_excludes);
 
-            return MultiView(new_includes, new_excludes);
+            return MultiView(Registry, new_includes, new_excludes);
         }
 
         /// extend current view, returning an instance of the new view type
-        pub fn extend(self: *Self, new_includes: anytype, new_excludes: anytype) extendType(MultiView(new_includes, new_excludes)) {
-            const NewMultiViewType = Self.extendType(MultiView(new_includes, new_excludes));
+        pub fn extend(self: *Self, new_includes: anytype, new_excludes: anytype) extendType(MultiView(Registry, new_includes, new_excludes)) {
+            const NewMultiViewType = Self.extendType(MultiView(Registry, new_includes, new_excludes));
             return NewMultiViewType.init(self.registry);
         }
 
         /// extend current view with a new include type, returning an instance of the new view type
-        pub fn include(self: *Self, comptime Include: type) extendType(MultiView(.{Include}, .{})) {
+        pub fn include(self: *Self, comptime Include: type) extendType(MultiView(Registry, .{Include}, .{})) {
             return self.extend(.{Include}, .{});
         }
 
         /// extend current view with a new exclude type, returning an instance of the new view type
-        pub fn exclude(self: *Self, comptime Exclude: type) extendType(MultiView(.{}, .{Exclude})) {
+        pub fn exclude(self: *Self, comptime Exclude: type) extendType(MultiView(Registry, .{}, .{Exclude})) {
             return self.extend(.{}, .{Exclude});
         }
     };
 }
+const MyRegistry = @import("registry.zig").Registry(.{ f32, i32, u32, u8, bool });
 
 test "single basic view" {
-    var store = Storage(f32).init(std.testing.allocator);
+    var store = Storage(MyRegistry, f32).init(std.testing.allocator);
     defer store.deinit();
+    var registry = MyRegistry.init(std.testing.allocator);
+    defer registry.deinit();
+    store.registry = &registry;
 
     store.add(.{ .index = 3, .version = 0 }, 30);
     store.add(.{ .index = 5, .version = 0 }, 50);
     store.add(.{ .index = 7, .version = 0 }, 70);
 
-    var view = BasicView(f32).init(&store);
+    var view = BasicView(MyRegistry, f32).init(&store);
     try std.testing.expectEqual(view.len(), 3);
 
     store.remove(.{ .index = 7, .version = 0 });
@@ -319,14 +300,17 @@ test "single basic view" {
 }
 
 test "single basic view data" {
-    var store = Storage(f32).init(std.testing.allocator);
+    var store = Storage(MyRegistry, f32).init(std.testing.allocator);
     defer store.deinit();
+    var registry = MyRegistry.init(std.testing.allocator);
+    defer registry.deinit();
+    store.registry = &registry;
 
     store.add(.{ .index = 3, .version = 0 }, 30);
     store.add(.{ .index = 5, .version = 0 }, 50);
     store.add(.{ .index = 7, .version = 0 }, 70);
 
-    var view = BasicView(f32).init(&store);
+    var view = BasicView(MyRegistry, f32).init(&store);
 
     try std.testing.expectEqual(view.get(.{ .index = 3, .version = 0 }).*, 30);
 
@@ -352,7 +336,7 @@ test "single basic view data" {
 }
 
 test "basic multi view" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     const e0 = reg.create();
@@ -389,7 +373,7 @@ test "basic multi view" {
 }
 
 test "basic multi view with excludes" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     const e0 = reg.create();
@@ -427,7 +411,7 @@ test "basic multi view with excludes" {
 }
 
 test "extend view type with non overlapping types" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     const e0 = reg.create();
@@ -443,12 +427,12 @@ test "extend view type with non overlapping types" {
 
     reg.add(e2, @as(u8, 255));
 
-    var view = MultiView(.{}, .{})
-        .extendType(MultiView(.{f32}, .{}))
-        .extendType(MultiView(.{}, .{}))
-        .extendType(MultiView(.{i32}, .{}))
-        .extendType(MultiView(.{}, .{}))
-        .extendType(MultiView(.{}, .{u8})).init(&reg);
+    var view = MultiView(MyRegistry, .{}, .{})
+        .extendType(MultiView(MyRegistry, .{f32}, .{}))
+        .extendType(MultiView(MyRegistry, .{}, .{}))
+        .extendType(MultiView(MyRegistry, .{i32}, .{}))
+        .extendType(MultiView(MyRegistry, .{}, .{}))
+        .extendType(MultiView(MyRegistry, .{}, .{u8})).init(&reg);
 
     var iterated_entities: usize = 0;
     var iter = view.entityIterator();
@@ -470,7 +454,7 @@ test "extend view type with non overlapping types" {
 }
 
 test "extend view type with overlapping types (including an excluded type)" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     const e0 = reg.create();
@@ -486,8 +470,8 @@ test "extend view type with overlapping types (including an excluded type)" {
 
     reg.add(e2, @as(u8, 255));
 
-    var view = MultiView(.{f32}, .{i32})
-        .extendType(MultiView(.{i32}, .{u8})).init(&reg);
+    var view = MultiView(MyRegistry, .{f32}, .{i32})
+        .extendType(MultiView(MyRegistry, .{i32}, .{u8})).init(&reg);
 
     var iterated_entities: usize = 0;
     var iter = view.entityIterator();
@@ -509,7 +493,7 @@ test "extend view type with overlapping types (including an excluded type)" {
 }
 
 test "extend view type with overlapping types (excluding an included type)" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     const e0 = reg.create();
@@ -525,8 +509,8 @@ test "extend view type with overlapping types (excluding an included type)" {
 
     reg.add(e2, @as(u8, 255));
 
-    var view = MultiView(.{ f32, bool, i32 }, .{})
-        .extendType(MultiView(.{}, .{ bool, u8 })).init(&reg);
+    var view = MultiView(MyRegistry, .{ f32, bool, i32 }, .{})
+        .extendType(MultiView(MyRegistry, .{}, .{ bool, u8 })).init(&reg);
 
     var iterated_entities: usize = 0;
     var iter = view.entityIterator();
@@ -548,7 +532,7 @@ test "extend view type with overlapping types (excluding an included type)" {
 }
 
 test "extend view type with overlapping types (excluding an included type and including an excluded type at the same time)" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     const e0 = reg.create();
@@ -564,8 +548,8 @@ test "extend view type with overlapping types (excluding an included type and in
 
     reg.add(e2, @as(u8, 255));
 
-    var view = MultiView(.{ f32, bool }, .{i32})
-        .extendType(MultiView(.{i32}, .{ bool, u8 })).init(&reg);
+    var view = MultiView(MyRegistry, .{ f32, bool }, .{i32})
+        .extendType(MultiView(MyRegistry, .{i32}, .{ bool, u8 })).init(&reg);
 
     var iterated_entities: usize = 0;
     var iter = view.entityIterator();
@@ -587,7 +571,7 @@ test "extend view type with overlapping types (excluding an included type and in
 }
 
 test "extend view with overlapping types, getting an instance of the new view type" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     const e0 = reg.create();
@@ -626,7 +610,7 @@ test "extend view with overlapping types, getting an instance of the new view ty
 }
 
 test "include type in view" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     const e0 = reg.create();
@@ -665,7 +649,7 @@ test "include type in view" {
 }
 
 test "exclude type from view" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     const e0 = reg.create();
@@ -704,7 +688,7 @@ test "exclude type from view" {
 }
 
 test "check if entity belongs to view without iterating over everything" {
-    var reg = Registry.init(std.testing.allocator);
+    var reg = MyRegistry.init(std.testing.allocator);
     defer reg.deinit();
 
     const e0 = reg.create();

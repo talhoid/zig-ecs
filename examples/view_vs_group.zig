@@ -10,7 +10,7 @@ pub const Position = struct { x: f32, y: f32 };
 /// logs the timing for views vs non-owning groups vs owning groups with 1,000,000 entities
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
-    var reg = ecs.Registry.init(std.heap.c_allocator);
+    var reg = ecs.Registry(.{ Velocity, Position }).init(std.heap.c_allocator);
     defer reg.deinit();
 
     createEntities(&reg, io);
@@ -19,7 +19,7 @@ pub fn main(init: std.process.Init) !void {
     owningGroup(&reg, io);
 }
 
-fn createEntities(reg: *ecs.Registry, io: std.Io) void {
+fn createEntities(reg: *ecs.Registry(.{ Velocity, Position }), io: std.Io) void {
     var start = std.Io.Timestamp.now(io, .awake);
     var i: usize = 0;
     while (i < 1000000) : (i += 1) {
@@ -33,7 +33,7 @@ fn createEntities(reg: *ecs.Registry, io: std.Io) void {
     std.debug.print("create entities: \t{d}\n", .{@as(f64, @floatFromInt(elapsed.nanoseconds)) / 1000000000});
 }
 
-fn iterateView(reg: *ecs.Registry, io: std.Io) void {
+fn iterateView(reg: *ecs.Registry(.{ Velocity, Position }), io: std.Io) void {
     std.debug.print("--- multi-view ---\n", .{});
     var view = reg.view(.{ Velocity, Position }, .{});
 
@@ -52,7 +52,7 @@ fn iterateView(reg: *ecs.Registry, io: std.Io) void {
     std.debug.print("view (iter): \t{d}\n", .{@as(f64, @floatFromInt(elapsed.nanoseconds)) / 1000000000});
 }
 
-fn nonOwningGroup(reg: *ecs.Registry, io: std.Io) void {
+fn nonOwningGroup(reg: *ecs.Registry(.{ Velocity, Position }), io: std.Io) void {
     std.debug.print("--- non-owning ---\n", .{});
     var start = std.Io.Timestamp.now(io, .awake);
     var group = reg.group(.{}, .{ Velocity, Position }, .{});
@@ -75,7 +75,7 @@ fn nonOwningGroup(reg: *ecs.Registry, io: std.Io) void {
     std.debug.print("group (iter): \t{d}\n", .{@as(f64, @floatFromInt(elapsed.nanoseconds)) / 1000000000});
 }
 
-fn owningGroup(reg: *ecs.Registry, io: std.Io) void {
+fn owningGroup(reg: *ecs.Registry(.{ Velocity, Position }), io: std.Io) void {
     std.debug.print("--- owning ---\n", .{});
     var start = std.Io.Timestamp.now(io, .awake);
     var group = reg.group(.{ Velocity, Position }, .{}, .{});

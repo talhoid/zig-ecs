@@ -13,7 +13,7 @@ const total_entities: usize = 10000;
 
 /// logs the timing for views vs non-owning groups vs owning groups with 1,000,000 entities
 pub fn main() !void {
-    var reg = ecs.Registry.init(std.heap.c_allocator);
+    var reg = ecs.Registry((.{ Velocity, Position, Empty, EmptyB })).init(std.heap.c_allocator);
     defer reg.deinit();
 
     const empty = reg.create();
@@ -25,7 +25,7 @@ pub fn main() !void {
     owningGroup(&reg);
 }
 
-fn createEntities(reg: *ecs.Registry) void {
+fn createEntities(reg: *ecs.Registry((.{ Velocity, Position, Empty, EmptyB }))) void {
     var r = std.Random.DefaultPrng.init(666);
 
     var i: usize = 0;
@@ -38,7 +38,7 @@ fn createEntities(reg: *ecs.Registry) void {
     }
 }
 
-fn owningGroup(reg: *ecs.Registry) void {
+fn owningGroup(reg: *ecs.Registry((.{ Velocity, Position, Empty, EmptyB }))) void {
     var group = reg.group(.{ Empty, Velocity, Position, EmptyB }, .{}, .{});
 
     const SortContext = struct {

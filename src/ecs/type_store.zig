@@ -2,68 +2,64 @@ const std = @import("std");
 const utils = @import("utils.zig");
 
 /// stores a single object of type T for each T added
-pub const TypeStore = struct {
-    map: std.AutoHashMapUnmanaged(u32, []u8),
-    allocator: std.mem.Allocator,
+pub fn TypeStore(Registry: type) type {
+    return struct {
+        const SingletonsTuple = @Tuple(singletons: {
+            var singletons: []const type = &[_]type{};
+            for (Registry.Components) |Component| {
+                singletons = singletons ++ .{struct { exists: bool, instance: Component }};
+            }
+            break :singletons singletons;
+        });
+        map: SingletonsTuple,
 
-    pub fn init(allocator: std.mem.Allocator) TypeStore {
-        return TypeStore{
-            .map = std.AutoHashMapUnmanaged(u32, []u8){},
-            .allocator = allocator,
+        pub const init: @This() = .{
+            .map = components: {
+                var components: SingletonsTuple = undefined;
+                for (0..Registry.Components.len) |index| {
+                    components[index] = std.mem.zeroes(@TypeOf(components[index]));
+                }
+                break :components components;
+            },
         };
-    }
 
-    pub fn deinit(self: *TypeStore) void {
-        var iter = self.map.valueIterator();
-        while (iter.next()) |val_ptr| {
-            self.allocator.free(val_ptr.*);
+        /// adds instance, returning a pointer to the item as it lives in the store
+        pub fn add(self: *@This(), instance: anytype) void {
+            self.map[Registry.typeId(@TypeOf(instance))].exists = true;
+            self.map[Registry.typeId(@TypeOf(instance))].instance = instance;
         }
-        self.map.deinit(self.allocator);
-    }
 
-    /// adds instance, returning a pointer to the item as it lives in the store
-    pub fn add(self: *TypeStore, instance: anytype) void {
-        const bytes = self.allocator.alloc(u8, @sizeOf(@TypeOf(instance))) catch unreachable;
-        @memcpy(bytes, std.mem.asBytes(&instance));
-        _ = self.map.put(self.allocator, utils.typeId(@TypeOf(instance)), bytes) catch unreachable;
-    }
-
-    pub fn get(self: *TypeStore, comptime T: type) *T {
-        if (self.map.get(utils.typeId(T))) |bytes| {
-            return @ptrCast(@alignCast(bytes));
+        pub fn get(self: *@This(), comptime T: type) *T {
+            return &self.map[Registry.typeId(T)].instance;
         }
-        unreachable;
-    }
 
-    pub fn getConst(self: *TypeStore, comptime T: type) T {
-        return self.get(T).*;
-    }
-
-    pub fn getOrAdd(self: *TypeStore, comptime T: type) *T {
-        if (!self.has(T)) {
-            const instance = std.mem.zeroes(T);
-            self.add(instance);
+        pub fn getConst(self: *@This(), comptime T: type) T {
+            return self.get(T).*;
         }
-        return self.get(T);
-    }
 
-    pub fn remove(self: *TypeStore, comptime T: type) void {
-        if (self.map.get(utils.typeId(T))) |bytes| {
-            self.allocator.free(bytes);
-            _ = self.map.remove(utils.typeId(T));
+        pub fn getOrAdd(self: *@This(), comptime T: type) *T {
+            if (!self.has(T)) {
+                self.add(std.mem.zeroes(T));
+            }
+            return self.get(T);
         }
-    }
 
-    pub fn has(self: *TypeStore, comptime T: type) bool {
-        return self.map.contains(utils.typeId(T));
-    }
-};
+        pub fn remove(self: *@This(), comptime T: type) void {
+            self.map[Registry.typeId(T)].exists = false;
+        }
+
+        pub fn has(self: *@This(), comptime T: type) bool {
+            return self.map[Registry.typeId(T)].exists;
+        }
+    };
+}
+
+const MyRegistry = @import("registry.zig").Registry(.{});
 
 test "TypeStore" {
     const Vector = struct { x: f32 = 0, y: f32 = 0, z: f32 = 0 };
 
-    var store = TypeStore.init(std.testing.allocator);
-    defer store.deinit();
+    var store = TypeStore(MyRegistry.extend(.{ Vector, u32 })).init;
 
     const orig = Vector{ .x = 5, .y = 6, .z = 8 };
     store.add(orig);

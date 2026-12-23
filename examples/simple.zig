@@ -8,7 +8,7 @@ pub const Velocity = struct { x: f32, y: f32 };
 pub const Position = struct { x: f32, y: f32 };
 
 pub fn main() !void {
-    var reg = ecs.Registry.init(std.heap.c_allocator);
+    var reg = ecs.Registry((.{ Velocity, Position })).init(std.heap.c_allocator);
     defer reg.deinit();
 
     const e1 = reg.create();

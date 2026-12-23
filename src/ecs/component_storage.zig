@@ -1,13 +1,12 @@
 const std = @import("std");
 const utils = @import("utils.zig");
 
-const Registry = @import("registry.zig").Registry;
 const SparseSet = @import("sparse_set.zig").SparseSet;
 const Signal = @import("../signals/signal.zig").Signal;
 const Sink = @import("../signals/sink.zig").Sink;
 
 /// Stores an ArrayList of components along with a SparseSet of entities
-pub fn ComponentStorage(comptime Component: type, comptime Entity: type) type {
+pub fn ComponentStorage(Registry: type, comptime Component: type, comptime Entity: type) type {
     std.debug.assert(!utils.isComptime(Component));
 
     // empty (zero-sized) structs will not have an array created
@@ -17,21 +16,17 @@ pub fn ComponentStorage(comptime Component: type, comptime Entity: type) type {
     // non-zero sized type. That will make is_empty_struct false in deinit always so we can't use it. Instead, we stick
     // a small dummy struct in the instances ArrayList so it can safely be deallocated.
     // Perhaps we should just allocate instances with a dummy allocator or the tmp allocator?
-    const ComponentOrDummy = if (is_empty_struct) struct { dummy: u1 } else Component;
 
     return struct {
         const Self = @This();
 
         set: *SparseSet(Entity),
-        instances: std.ArrayListUnmanaged(ComponentOrDummy),
+        instances: std.ArrayListUnmanaged(Component),
         allocator: std.mem.Allocator,
         /// doesnt really belong here...used to denote group ownership
         super: usize = 0,
-        safeDeinit: *const fn (*Self) void,
-        safeSwap: *const fn (*Self, Entity, Entity, bool) void,
-        safeRemoveIfContains: *const fn (*Self, Entity) void,
 
-        registry: *Registry = undefined,
+        registry: ?*Registry = null,
         construction: Signal(.{ *Registry, Entity }),
         update: Signal(.{ *Registry, Entity }),
         destruction: Signal(.{ *Registry, Entity }),
@@ -52,32 +47,10 @@ pub fn ComponentStorage(comptime Component: type, comptime Entity: type) type {
             var store = Self{
                 .set = SparseSet(Entity).create(allocator),
                 .instances = undefined,
-                .safeDeinit = struct {
-                    fn deinit(self: *Self) void {
-                        if (!is_empty_struct) {
-                            self.instances.deinit(self.allocator);
-                        }
-                    }
-                }.deinit,
-                .safeSwap = struct {
-                    fn swap(self: *Self, lhs: Entity, rhs: Entity, instances_only: bool) void {
-                        if (!is_empty_struct) {
-                            std.mem.swap(Component, &self.instances.items[self.set.index(lhs)], &self.instances.items[self.set.index(rhs)]);
-                        }
-                        if (!instances_only) self.set.swap(lhs, rhs);
-                    }
-                }.swap,
-                .safeRemoveIfContains = struct {
-                    fn removeIfContains(self: *Self, entity: Entity) void {
-                        if (self.contains(entity)) {
-                            self.remove(entity);
-                        }
-                    }
-                }.removeIfContains,
                 .allocator = allocator,
-                .construction = Signal(.{ *Registry, Entity }).init(allocator),
-                .update = Signal(.{ *Registry, Entity }).init(allocator),
-                .destruction = Signal(.{ *Registry, Entity }).init(allocator),
+                .construction = .init(allocator),
+                .update = .init(allocator),
+                .destruction = .init(allocator),
             };
 
             if (!is_empty_struct) {
@@ -88,10 +61,7 @@ pub fn ComponentStorage(comptime Component: type, comptime Entity: type) type {
         }
 
         pub fn deinit(self: *Self) void {
-            // great care must be taken here. Due to how Registry keeps this struct as pointers anything touching a type
-            // will be wrong since it has to cast to a random struct when deiniting. Because of all that, is_empty_struct
-            // will allways be false here so we have to deinit the instances no matter what.
-            self.safeDeinit(self);
+            self.instances.deinit(self.allocator);
             self.set.destroy();
             self.construction.deinit();
             self.update.deinit();
@@ -124,7 +94,7 @@ pub fn ComponentStorage(comptime Component: type, comptime Entity: type) type {
                 _ = self.instances.append(self.allocator, value) catch unreachable;
             }
             self.set.add(entity);
-            self.construction.publish(.{ self.registry, entity });
+            self.construction.publish(.{ self.registry.?, entity });
         }
 
         /// Removes an entity from a storage.
@@ -133,7 +103,7 @@ pub fn ComponentStorage(comptime Component: type, comptime Entity: type) type {
         /// already been removed by a reentrant destroy, so we check
         /// before touching the sparse set.
         pub fn remove(self: *Self, entity: Entity) void {
-            self.destruction.publish(.{ self.registry, entity });
+            self.destruction.publish(.{ self.registry.?, entity });
             // A signal handler may have reentrantly destroyed this entity,
             // which already removed it from this storage.
             if (!self.set.contains(entity)) return;
@@ -149,9 +119,7 @@ pub fn ComponentStorage(comptime Component: type, comptime Entity: type) type {
         }
 
         pub fn removeIfContains(self: *Self, entity: Entity) void {
-            if (Component == u1) {
-                self.safeRemoveIfContains(self, entity);
-            } else if (self.contains(entity)) {
+            if (self.contains(entity)) {
                 self.remove(entity);
             }
         }
@@ -174,7 +142,7 @@ pub fn ComponentStorage(comptime Component: type, comptime Entity: type) type {
                 @compileError("This method is not available to zero-sized components");
             }
             self.get(entity).* = value;
-            self.update.publish(.{ self.registry, entity });
+            self.update.publish(.{ self.registry.?, entity });
         }
 
         /// Returns the object associated with an entity
@@ -218,9 +186,6 @@ pub fn ComponentStorage(comptime Component: type, comptime Entity: type) type {
 
         /// Sort Entities or Components according to the given comparison function. Valid types for T are Entity or Component.
         pub fn sort(self: *Self, comptime T: type, length: usize, context: anytype, comptime lessThan: *const fn (@TypeOf(context), T, T) bool) void {
-            if (is_empty_struct) {
-                @compileError("This method is not available to zero-sized components");
-            }
             std.debug.assert(T == Entity or T == Component);
 
             // we have to perform a swap after the sort for all moved entities so we make a helper struct for that. In the
@@ -231,7 +196,7 @@ pub fn ComponentStorage(comptime Component: type, comptime Entity: type) type {
                     storage: *Self,
 
                     pub fn swap(this: @This(), a: Entity, b: Entity) void {
-                        this.storage.safeSwap(this.storage, a, b, true);
+                        std.mem.swap(Component, &this.storage.instances.items[this.storage.set.index(a)], &this.storage.instances.items[this.storage.set.index(b)]);
                     }
                 };
                 const swap_context = SortContext{ .storage = self };
@@ -249,7 +214,7 @@ pub fn ComponentStorage(comptime Component: type, comptime Entity: type) type {
                     }
 
                     pub fn swap(this: @This(), a: Entity, b: Entity) void {
-                        this.storage.safeSwap(this.storage, a, b, true);
+                        std.mem.swap(Component, &this.storage.instances.items[this.storage.set.index(a)], &this.storage.instances.items[this.storage.set.index(b)]);
                     }
                 };
 
@@ -270,7 +235,8 @@ pub fn ComponentStorage(comptime Component: type, comptime Entity: type) type {
 
         /// Swaps entities and objects in the internal packed arrays
         pub fn swap(self: *Self, lhs: Entity, rhs: Entity) void {
-            self.safeSwap(self, lhs, rhs, false);
+            std.mem.swap(Component, &self.instances.items[self.set.index(lhs)], &self.instances.items[self.set.index(rhs)]);
+            self.set.swap(lhs, rhs);
         }
 
         pub fn clear(self: *Self) void {
@@ -281,11 +247,15 @@ pub fn ComponentStorage(comptime Component: type, comptime Entity: type) type {
         }
     };
 }
+const MyRegistry = @import("registry.zig").Registry(.{});
 
 test "add/try-get/remove/clear" {
     const Entity = @import("entity.zig").DefaultEntity;
-    var store = ComponentStorage(f32, Entity).init(std.testing.allocator);
+    var store = ComponentStorage(MyRegistry, f32, Entity).init(std.testing.allocator);
     defer store.deinit();
+    var registry = MyRegistry.init(std.testing.allocator);
+    defer registry.deinit();
+    store.registry = &registry;
 
     store.add(.{ .index = 3, .version = 0 }, 66.45);
     try std.testing.expectEqual(store.tryGetConst(.{ .index = 3, .version = 0 }).?, 66.45);
@@ -304,8 +274,11 @@ test "add/try-get/remove/clear" {
 test "add/get/remove" {
     const Entity = @import("entity.zig").DefaultEntity;
 
-    var store = ComponentStorage(f32, Entity).init(std.testing.allocator);
+    var store = ComponentStorage(MyRegistry, f32, Entity).init(std.testing.allocator);
     defer store.deinit();
+    var registry = MyRegistry.init(std.testing.allocator);
+    defer registry.deinit();
+    store.registry = &registry;
 
     store.add(.{ .index = 3, .version = 0 }, 66.45);
     if (store.tryGet(.{ .index = 3, .version = 0 })) |found| try std.testing.expectEqual(@as(f32, 66.45), found.*);
@@ -318,8 +291,11 @@ test "add/get/remove" {
 test "iterate" {
     const Entity = @import("entity.zig").DefaultEntity;
 
-    var store = ComponentStorage(f32, Entity).create(std.testing.allocator);
+    var store = ComponentStorage(MyRegistry, f32, Entity).create(std.testing.allocator);
     defer store.destroy();
+    var registry = MyRegistry.init(std.testing.allocator);
+    defer registry.deinit();
+    store.registry = &registry;
 
     store.add(.{ .index = 3, .version = 0 }, 66.45);
     store.add(.{ .index = 5, .version = 0 }, 66.45);
@@ -343,8 +319,11 @@ test "empty component" {
 
     const Empty = struct {};
 
-    var store = ComponentStorage(Empty, Entity).create(std.testing.allocator);
+    var store = ComponentStorage(MyRegistry, Empty, Entity).create(std.testing.allocator);
     defer store.destroy();
+    var registry = MyRegistry.init(std.testing.allocator);
+    defer registry.deinit();
+    store.registry = &registry;
 
     store.add(.{ .index = 0, .version = 0 }, Empty{});
     store.remove(.{ .index = 0, .version = 0 });
@@ -353,17 +332,20 @@ test "empty component" {
 test "signals" {
     const Entity = @import("entity.zig").DefaultEntity;
 
-    var store = ComponentStorage(f32, Entity).init(std.testing.allocator);
+    var store = ComponentStorage(MyRegistry, f32, Entity).init(std.testing.allocator);
     defer store.deinit();
+    var registry = MyRegistry.init(std.testing.allocator);
+    defer registry.deinit();
+    store.registry = &registry;
 
     const Callbacks = struct {
-        fn construct(_: *Registry, e: Entity) void {
+        fn construct(_: *MyRegistry, e: Entity) void {
             std.debug.assert(e.index == 3);
         }
-        fn update(_: *Registry, e: Entity) void {
+        fn update(_: *MyRegistry, e: Entity) void {
             std.debug.assert(e.index == 3);
         }
-        fn destruct(_: *Registry, e: Entity) void {
+        fn destruct(_: *MyRegistry, e: Entity) void {
             std.debug.assert(e.index == 3);
         }
     };
@@ -390,8 +372,11 @@ test "sort empty component" {
 
     const Empty = struct {};
 
-    var store = ComponentStorage(Empty, Entity).create(std.testing.allocator);
+    var store = ComponentStorage(MyRegistry, Empty, Entity).create(std.testing.allocator);
     defer store.destroy();
+    var registry = MyRegistry.init(std.testing.allocator);
+    defer registry.deinit();
+    store.registry = &registry;
 
     store.add(.{ .index = 1, .version = 0 }, Empty{});
     store.add(.{ .index = 2, .version = 0 }, Empty{});
@@ -425,15 +410,18 @@ test "sort empty component" {
 test "sort by entity" {
     const Entity = @import("entity.zig").DefaultEntity;
 
-    var store = ComponentStorage(f32, Entity).create(std.testing.allocator);
+    var store = ComponentStorage(MyRegistry, f32, Entity).create(std.testing.allocator);
     defer store.destroy();
+    var registry = MyRegistry.init(std.testing.allocator);
+    defer registry.deinit();
+    store.registry = &registry;
 
     store.add(.{ .index = 22, .version = 0 }, @as(f32, 2.2));
     store.add(.{ .index = 11, .version = 0 }, @as(f32, 1.1));
     store.add(.{ .index = 33, .version = 0 }, @as(f32, 3.3));
 
     const SortContext = struct {
-        store: *ComponentStorage(f32, Entity),
+        store: *ComponentStorage(MyRegistry, f32, Entity),
 
         fn sort(this: @This(), a: Entity, b: Entity) bool {
             const real_a = this.store.getConst(a);
@@ -454,8 +442,11 @@ test "sort by entity" {
 test "sort by component" {
     const Entity = @import("entity.zig").DefaultEntity;
 
-    var store = ComponentStorage(f32, Entity).create(std.testing.allocator);
+    var store = ComponentStorage(MyRegistry, f32, Entity).create(std.testing.allocator);
     defer store.destroy();
+    var registry = MyRegistry.init(std.testing.allocator);
+    defer registry.deinit();
+    store.registry = &registry;
 
     store.add(.{ .index = 22, .version = 0 }, @as(f32, 2.2));
     store.add(.{ .index = 11, .version = 0 }, @as(f32, 1.1));
