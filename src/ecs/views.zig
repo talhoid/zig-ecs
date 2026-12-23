@@ -177,6 +177,14 @@ pub fn MultiView(Registry: type, comptime includes: anytype, comptime excludes: 
                 }
             };
 
+            self.order = order: {
+                var order: [includes.len]std.math.IntFittingRange(0, includes.len) = undefined;
+                for (0..includes.len) |index| {
+                    order[index] = index;
+                }
+                break :order order;
+            };
+
             utils.sortSub(usize, std.math.IntFittingRange(0, includes.len), lengths[0..], self.order[0..], sortUsizeAscending.call);
         }
 
