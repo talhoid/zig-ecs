@@ -94,7 +94,7 @@ pub fn ComponentStorage(Registry: type, comptime Component: type, comptime Entit
                 _ = self.instances.append(self.allocator, value) catch unreachable;
             }
             self.set.add(entity);
-            self.construction.publish(.{ self.registry.?, entity });
+            if (self.registry) |registry| self.construction.publish(.{ registry, entity });
         }
 
         /// Removes an entity from a storage.
@@ -103,7 +103,7 @@ pub fn ComponentStorage(Registry: type, comptime Component: type, comptime Entit
         /// already been removed by a reentrant destroy, so we check
         /// before touching the sparse set.
         pub fn remove(self: *Self, entity: Entity) void {
-            self.destruction.publish(.{ self.registry.?, entity });
+            if (self.registry) |registry| self.destruction.publish(.{ registry, entity });
             // A signal handler may have reentrantly destroyed this entity,
             // which already removed it from this storage.
             if (!self.set.contains(entity)) return;
@@ -142,7 +142,7 @@ pub fn ComponentStorage(Registry: type, comptime Component: type, comptime Entit
                 @compileError("This method is not available to zero-sized components");
             }
             self.get(entity).* = value;
-            self.update.publish(.{ self.registry.?, entity });
+            if (self.registry) |registry| self.update.publish(.{ registry, entity });
         }
 
         /// Returns the object associated with an entity

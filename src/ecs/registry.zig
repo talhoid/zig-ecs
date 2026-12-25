@@ -268,14 +268,7 @@ pub fn Registry(AllComponents: anytype) type {
             if (@typeInfo(@TypeOf(T)) == .pointer) {
                 @compileError("assure must receive a value, not a pointer. Received: " ++ @typeName(T));
             }
-            const storage = &self.components[comptime typeId(T)];
-            if (storage.registry != null) {
-                return storage;
-            } else {
-                @branchHint(.unlikely);
-                storage.registry = self;
-                return storage;
-            }
+            return &self.components[comptime typeId(T)];
         }
 
         /// Returns the number of existing components of the given type
@@ -498,26 +491,34 @@ pub fn Registry(AllComponents: anytype) type {
         /// same as tryGet but it stores the result on the stack, this option tends to be preferrable when dealing
         /// with complex logic that may create CPU cache misses
         pub fn tryGetConst(self: *@This(), comptime T: type, entity: Entity) ?T {
-            if (self.assure(T).tryGet(entity)) |ptr| {
-                const ret: T = ptr.*;
-                return ret;
-            }
-            return null;
+            return self.assure(T).tryGetConst(entity);
         }
 
         /// Returns a Sink object for the given component to add/remove listeners with
         pub fn onConstruct(self: *@This(), comptime T: type) Sink(.{ *@This(), Entity }) {
-            return self.assure(T).onConstruct();
+            const storage = self.assure(T);
+            if (storage.registry == null) {
+                storage.registry = self;
+            }
+            return storage.onConstruct();
         }
 
         /// Returns a Sink object for the given component to add/remove listeners with
         pub fn onUpdate(self: *@This(), comptime T: type) Sink(.{ *@This(), Entity }) {
-            return self.assure(T).onUpdate();
+            const storage = self.assure(T);
+            if (storage.registry == null) {
+                storage.registry = self;
+            }
+            return storage.onUpdate();
         }
 
         /// Returns a Sink object for the given component to add/remove listeners with
         pub fn onDestruct(self: *@This(), comptime T: type) Sink(.{ *@This(), Entity }) {
-            return self.assure(T).onDestruct();
+            const storage = self.assure(T);
+            if (storage.registry == null) {
+                storage.registry = self;
+            }
+            return storage.onDestruct();
         }
 
         /// Binds an object to the context of the registry
